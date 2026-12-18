@@ -2,6 +2,8 @@
 
 Sistema web para gerenciamento da competição Champions League Atlético Paraíso.
 
+![Champions League Atlético Paraíso](https://image.thum.io/get/width/1200/crop/800/noanimate/https://atletico-champions.vercel.app/)
+
 **Aplicação:** https://atletico-champions.vercel.app
 
 ## Funcionalidades documentadas
