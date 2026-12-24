@@ -3,13 +3,13 @@ import { getAuth } from 'firebase/auth'
 import { getDatabase } from 'firebase/database'
 
 const firebaseConfig = {
-  apiKey: "AIzaSyAsx_VRwI-RleQWUAzfcEZfcFkypl5xaLs",
-  authDomain: "atletico-9030f.firebaseapp.com",
-  databaseURL: "https://atletico-9030f-default-rtdb.firebaseio.com",
-  projectId: "atletico-9030f",
-  storageBucket: "atletico-9030f.firebasestorage.app",
-  messagingSenderId: "290000210725",
-  appId: "1:290000210725:web:17559f7caef706fde9a8cc"
+  apiKey: "AIzaSyA4IKpV-v0C_GKBvW_lsZvSL1VH-ATXq1U",
+  authDomain: "atletico-champions.firebaseapp.com",
+  databaseURL: "https://atletico-champions-default-rtdb.firebaseio.com",
+  projectId: "atletico-champions",
+  storageBucket: "atletico-champions.firebasestorage.app",
+  messagingSenderId: "936642207384",
+  appId: "1:936642207384:web:d657dc28ea6cd7f792faed"
 }
 
 const app = initializeApp(firebaseConfig)
