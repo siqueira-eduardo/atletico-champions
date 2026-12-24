@@ -1,11 +1,11 @@
 import { useState, useEffect } from 'react'
-import { ref, onValue, set, push, update, runTransaction } from 'firebase/database'
+import { ref, onValue, set, push, update } from 'firebase/database'
 import { onAuthStateChanged, signInWithEmailAndPassword, signOut } from 'firebase/auth'
 import { auth, db } from './firebase'
 import { TIMES, JOGADORES, GOLEIROS, RODADAS, TABS, TIMES_INCOMPLETOS, REGRAS, MATA_MATA } from './data'
 
-// ── senha de admin (só quem souber pode lançar resultados) ──
-const SENHA_ADMIN = "3417"
+// Admin entra só com conta do Firebase Authentication (e-mail e senha).
+// Não existe mais PIN no código: as regras do banco só aceitam escrita de quem está logado.
 
 export default function App() {
   const [tab, setTab] = useState(0)
@@ -202,8 +202,18 @@ export default function App() {
     return Object.entries(notas || {})
   }
 
+  // Votos públicos ficam em votacoes/<jogo>/notas, sem nenhum dado do CPF.
+  // votacoes/<jogo>/votos é o formato antigo (chave derivada do CPF) e some depois da migração.
+  const getVotosDaVotacao = (votacao) => [
+    ...Object.values(votacao?.votos || {}),
+    ...Object.values(votacao?.notas || {}),
+  ]
+
+  const contarVotosAntigos = () =>
+    Object.values(votacoes).reduce((total, v) => total + Object.keys(v?.votos || {}).length, 0)
+
   const calcMediasVotacao = (key) => {
-    const votos = Object.values(votacoes[key]?.votos || {})
+    const votos = getVotosDaVotacao(votacoes[key])
     const notas = {}
     votos.forEach(voto => {
       getNotasDoVoto(voto).forEach(([nome, nota]) => {
@@ -222,7 +232,7 @@ export default function App() {
   const calcNotasGerais = () => {
     const notas = {}
     Object.entries(votacoes).forEach(([key, votacao]) => {
-      Object.values(votacao?.votos || {}).forEach(voto => {
+      getVotosDaVotacao(votacao).forEach(voto => {
         getNotasDoVoto(voto).forEach(([nome, nota]) => {
           const valor = Number(nota)
           if (!Number.isFinite(valor)) return
@@ -337,7 +347,7 @@ export default function App() {
       acao,
       anterior,
       alteradoEm: new Date().toISOString(),
-      alteradoPor: authUser?.email || (adminModo === "pin" ? "PIN local" : "admin"),
+      alteradoPor: authUser?.email || "admin",
     })
   }
 
@@ -381,7 +391,7 @@ export default function App() {
       mvp: mvpFinal,
       observacoes: sumulaObservacoes.trim(),
       atualizadaEm: new Date().toISOString(),
-      atualizadaPor: authUser?.email || (adminModo === "pin" ? "PIN local" : "admin"),
+      atualizadaPor: authUser?.email || "admin",
     }
 
     try {
@@ -429,22 +439,15 @@ export default function App() {
 
   const entrarAdmin = async () => {
     setAuthError("")
-    if (adminEmail.trim()) {
-      try {
-        await signInWithEmailAndPassword(auth, adminEmail.trim(), senhaInput)
-        setSenhaInput("")
-      } catch {
-        setAuthError("Não foi possível entrar com esse e-mail/senha.")
-      }
+    if (!adminEmail.trim() || !senhaInput) {
+      setAuthError("Informe o e-mail e a senha de admin.")
       return
     }
-
-    if (senhaInput === SENHA_ADMIN) {
-      setIsAdmin(true)
-      setAdminModo("pin")
+    try {
+      await signInWithEmailAndPassword(auth, adminEmail.trim(), senhaInput)
       setSenhaInput("")
-    } else {
-      setAuthError("Senha incorreta.")
+    } catch {
+      setAuthError("Não foi possível entrar com esse e-mail/senha.")
     }
   }
 
@@ -657,13 +660,13 @@ export default function App() {
       .replace(/(\d{3})(\d{1,2})$/, "$1-$2")
   }
 
+  // A chave só serve para impedir voto duplicado. Ela fica em controleVotos,
+  // que ninguém consegue ler (nem o próprio app), e nunca junto das notas.
   const gerarChaveCPF = async (cpf) => {
-    if (window.crypto?.subtle) {
-      const bytes = new TextEncoder().encode(cpf)
-      const hash = await window.crypto.subtle.digest("SHA-256", bytes)
-      return Array.from(new Uint8Array(hash)).map(b => b.toString(16).padStart(2, "0")).join("")
-    }
-    return btoa(cpf).replace(/[+/=]/g, "")
+    if (!window.crypto?.subtle) throw new Error("crypto indisponível")
+    const bytes = new TextEncoder().encode(cpf)
+    const hash = await window.crypto.subtle.digest("SHA-256", bytes)
+    return Array.from(new Uint8Array(hash)).map(b => b.toString(16).padStart(2, "0")).join("")
   }
 
   const abrirModalVotacao = (key, rodada, jogoIdx, casa, fora) => {
@@ -685,11 +688,6 @@ export default function App() {
       setVotoErro("Informe um CPF com 11 dígitos.")
       return
     }
-    const chaveCPF = await gerarChaveCPF(cpf)
-    if (votacoes[modalVotacao.key]?.votos?.[chaveCPF]) {
-      setVotoErro("Este CPF já votou nesse jogo.")
-      return
-    }
     const notas = []
     modalVotacao.jogadores.forEach(j => {
       const valor = Number(notasVotacao[j.nome])
@@ -699,22 +697,53 @@ export default function App() {
       setVotoErro("Dê pelo menos uma nota de 0 a 10.")
       return
     }
+    let chaveCPF
     try {
-      const resultado = await runTransaction(ref(db, `votacoes/${modalVotacao.key}/votos/${chaveCPF}`), votoAtual => {
-        if (votoAtual) return
-        return {
-          notas,
-          criadoEm: new Date().toISOString(),
-        }
+      chaveCPF = await gerarChaveCPF(cpf)
+    } catch {
+      setVotoErro("Seu navegador não permite votar com segurança. Tente outro navegador.")
+      return
+    }
+    const key = modalVotacao.key
+    const votoId = push(ref(db, `votacoes/${key}/notas`)).key
+    try {
+      // As duas gravações acontecem juntas: se o CPF já votou, as regras recusam tudo.
+      await update(ref(db), {
+        [`controleVotos/${key}/${chaveCPF}`]: true,
+        [`votacoes/${key}/notas/${votoId}`]: { notas, criadoEm: new Date().toISOString() },
       })
-      if (!resultado.committed) {
-        setVotoErro("Este CPF já votou nesse jogo.")
-        return
-      }
       mostrarAviso("Voto registrado. Obrigado!", "sucesso")
       setModalVotacao(null)
     } catch (error) {
-      setVotoErro("Não foi possível registrar o voto. Tente novamente.")
+      if (String(error?.code || error?.message || "").toLowerCase().includes("permission")) {
+        setVotoErro("Este CPF já votou nesse jogo, ou a votação foi fechada.")
+      } else {
+        setVotoErro("Não foi possível registrar o voto. Tente novamente.")
+      }
+    }
+  }
+
+  // Move os votos do formato antigo (chave derivada do CPF, visível para todos)
+  // para o formato novo: notas públicas sem CPF + controle de voto único fechado.
+  const migrarVotosAntigos = async () => {
+    if (!isAdmin) return
+    const mudancas = {}
+    let total = 0
+    Object.entries(votacoes).forEach(([key, votacao]) => {
+      Object.entries(votacao?.votos || {}).forEach(([chaveCPF, voto]) => {
+        const votoId = push(ref(db, `votacoes/${key}/notas`)).key
+        mudancas[`votacoes/${key}/notas/${votoId}`] = { notas: voto?.notas || [], criadoEm: voto?.criadoEm || new Date().toISOString() }
+        mudancas[`controleVotos/${key}/${chaveCPF}`] = true
+        total += 1
+      })
+      if (votacao?.votos) mudancas[`votacoes/${key}/votos`] = null
+    })
+    if (total === 0) return
+    try {
+      await update(ref(db), mudancas)
+      mostrarAviso(`${total} voto(s) antigo(s) protegidos.`, "sucesso")
+    } catch (error) {
+      mostrarAviso("Não foi possível proteger os votos antigos. Confira se as regras novas já foram publicadas.", "erro")
     }
   }
 
@@ -794,11 +823,11 @@ export default function App() {
             </div>
             {!isAdmin ? (
               <div style={{ display: "grid", gap: 5, width: "min(100%, 240px)", marginLeft: "auto" }}>
-                <input placeholder="E-mail admin (opcional)" type="email" value={adminEmail}
+                <input placeholder="E-mail admin" type="email" value={adminEmail}
                   onChange={e => setAdminEmail(e.target.value)}
                   style={{ padding: "6px 8px", background: "#1a1f3a", border: "1px solid #1e2d5a", borderRadius: 6, color: "#fff", fontSize: 12 }} />
                 <div style={{ display: "flex", gap: 6 }}>
-                  <input placeholder="Senha ou PIN" type="password" value={senhaInput}
+                  <input placeholder="Senha" type="password" value={senhaInput}
                     onChange={e => setSenhaInput(e.target.value)}
                     onKeyDown={e => e.key === "Enter" && entrarAdmin()}
                     style={{ minWidth: 0, flex: 1, padding: "6px 8px", background: "#1a1f3a", border: "1px solid #1e2d5a", borderRadius: 6, color: "#fff", fontSize: 12 }} />
@@ -811,8 +840,13 @@ export default function App() {
             ) : (
               <div style={{ display: "flex", alignItems: "center", gap: 6, flexWrap: "wrap", justifyContent: "flex-end" }}>
                 <span style={{ fontSize: 11, color: "#4caf50", fontWeight: 700 }}>
-                  ✓ ADMIN {authUser?.email ? `• ${authUser.email}` : "• PIN"}
+                  ✓ ADMIN {authUser?.email ? `• ${authUser.email}` : ""}
                 </span>
+                {contarVotosAntigos() > 0 && (
+                  <button onClick={migrarVotosAntigos} style={{ padding: "4px 8px", background: "none", border: "1px solid #22c55e", borderRadius: 6, color: "#22c55e", fontSize: 11, cursor: "pointer" }}>
+                    Proteger votos antigos ({contarVotosAntigos()})
+                  </button>
+                )}
                 <button onClick={exportarBackup} style={{ padding: "4px 8px", background: "none", border: "1px solid #1e2d5a", borderRadius: 6, color: "#FFD700", fontSize: 11, cursor: "pointer" }}>JSON</button>
                 <button onClick={exportarCSV} style={{ padding: "4px 8px", background: "none", border: "1px solid #1e2d5a", borderRadius: 6, color: "#6CABDD", fontSize: 11, cursor: "pointer" }}>CSV</button>
                 <button onClick={sairAdmin} style={{ padding: "4px 8px", background: "none", border: "1px solid #f44336", borderRadius: 6, color: "#f44336", fontSize: 11, cursor: "pointer" }}>Sair</button>

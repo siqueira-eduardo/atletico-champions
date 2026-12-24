@@ -1,14 +1,14 @@
 {
   "rules": {
-    ".read": true,
-    "resultados": { ".write": "auth != null" },
-    "gols": { ".write": "auth != null" },
-    "assistencias": { ".write": "auth != null" },
-    "mvps": { ".write": "auth != null" },
-    "sumulas": { ".write": "auth != null" },
-    "historicoSumulas": { ".write": "auth != null" },
-    "fotos": { ".write": "auth != null" },
+    "resultados": { ".read": true, ".write": "auth != null" },
+    "gols": { ".read": true, ".write": "auth != null" },
+    "assistencias": { ".read": true, ".write": "auth != null" },
+    "mvps": { ".read": true, ".write": "auth != null" },
+    "sumulas": { ".read": true, ".write": "auth != null" },
+    "fotos": { ".read": true, ".write": "auth != null" },
+    "historicoSumulas": { ".read": "auth != null", ".write": "auth != null" },
     "votacoes": {
+      ".read": true,
       "$jogo": {
         "aberta": {
           ".write": "auth != null",
@@ -30,9 +30,9 @@
           ".write": "auth != null",
           ".validate": "newData.isString()"
         },
-        "votos": {
-          "$cpfHash": {
-            ".write": "auth != null || (!data.exists() && root.child('votacoes').child($jogo).child('aberta').val() === true)",
+        "notas": {
+          "$votoId": {
+            ".write": "auth != null || (!data.exists() && newData.exists() && root.child('votacoes').child($jogo).child('aberta').val() === true)",
             ".validate": "newData.hasChildren(['notas', 'criadoEm'])",
             "notas": {
               "$idx": {
@@ -56,8 +56,19 @@
             }
           }
         },
+        "votos": {
+          ".write": "auth != null"
+        },
         "$other": {
           ".write": "auth != null"
+        }
+      }
+    },
+    "controleVotos": {
+      "$jogo": {
+        "$cpfHash": {
+          ".write": "auth != null || (!data.exists() && root.child('votacoes').child($jogo).child('aberta').val() === true)",
+          ".validate": "newData.isBoolean() && $cpfHash.matches(/^[0-9a-f]{64}$/)"
         }
       }
     }
